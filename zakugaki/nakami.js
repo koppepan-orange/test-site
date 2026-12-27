@@ -669,7 +669,15 @@ function renderResultF(boxD, id, r, localOnly){
   let closeD = boxD.querySelector('[data-act="close"]');
   if(closeD){
     closeD.addEventListener("click", function(){
-      if(!confirm("依頼を閉じると、結果もコメントもDBから消える。画像は保存した？")){ return; }
+      if(closeD.getAttribute("data-armed") != "1"){
+        closeD.setAttribute("data-armed", "1");
+        closeD.textContent = "結果もコメントも消える。保存したなら、もう一度押す";
+        setTimeout(function(){
+          closeD.removeAttribute("data-armed");
+          closeD.textContent = "保存して依頼を閉じる（DBから消す）";
+        }, 5000);
+        return;
+      }
       let updates = {};
       updates["requests/" + id] = null;
       if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
@@ -823,7 +831,15 @@ function renderStatusF(id, r){
   let cancelD = bodyD.querySelector('[data-act="cancel"]');
   if(cancelD){
     cancelD.addEventListener("click", function(){
-      if(!confirm("この依頼を取り消す？")){ return; }
+      if(cancelD.getAttribute("data-armed") != "1"){
+        cancelD.setAttribute("data-armed", "1");
+        cancelD.textContent = "本当に取り消す？ もう一度押す";
+        setTimeout(function(){
+          cancelD.removeAttribute("data-armed");
+          cancelD.textContent = "依頼を取り消す";
+        }, 5000);
+        return;
+      }
       let updates = {};
       updates["requests/" + id] = null;
       if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
@@ -1164,7 +1180,18 @@ function giveUpF(){
     showViewF("homeViewD");
     return;
   }
-  if(!confirm("諦めて、別人のところへ回す？")){ return; }
+  let giveBtnD = $("giveUpD");
+  if(giveBtnD.getAttribute("data-armed") != "1"){
+    giveBtnD.setAttribute("data-armed", "1");
+    giveBtnD.textContent = "本当に回す？ もう一度押す";
+    setTimeout(function(){
+      giveBtnD.removeAttribute("data-armed");
+      giveBtnD.textContent = "諦めて次へ回す";
+    }, 5000);
+    return;
+  }
+  giveBtnD.removeAttribute("data-armed");
+  giveBtnD.textContent = "諦めて次へ回す";
   gaveUpC[cur.id] = true;
   let updates = {};
   updates["requests/" + cur.id + "/status"] = "waiting";
