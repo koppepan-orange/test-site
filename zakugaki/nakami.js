@@ -33,6 +33,8 @@ let statusIdC = "";
 let statusRefC = null;
 let drawC = null;
 let drawRefC = null;
+let allowC = { a: false, b: false };
+let allRefC = null;
 let timerIntC = null;
 let pollIntC = null;
 let audioC = null;
@@ -99,7 +101,7 @@ function beepF(notes){
   }catch(e){}
 }
 function showViewF(id){
-  let views = ["homeViewD", "requestViewD", "statusViewD", "drawViewD"];
+  let views = ["homeViewD", "requestViewD", "statusViewD", "drawViewD", "allViewD"];
   for(let i = 0; i < views.length; i++){
     $(views[i]).hidden = views[i] != id;
   }
@@ -628,18 +630,25 @@ function renderHistF(){
 }
 
 /* ================= 結果・評価 ================= */
-function renderResultF(boxD, id, r, localOnly){
+function renderResultF(boxD, id, r, localOnly, hideClose){
   let likes = 0;
   if(r.likes){ likes = Object.keys(r.likes).length; }
   let liked = r.likes && r.likes[meC];
   let html = "";
-  html += '<img class="resultImgD" alt="完成した絵">';
+  if(r.result){
+    html += '<img class="resultImgD" alt="完成した絵">';
+  }
+  else{
+    html += '<p class="emptyD">まだ絵はない。</p>';
+  }
   html += '<div class="actRowD">';
   let likeText = "♡ 高評価";
   if(liked){ likeText = "♥ 高評価済み"; }
   html += '<button type="button" class="actBtnD likeC" data-act="like">' + likeText + " " + likes + "</button>";
-  html += '<a class="actBtnD saveC" data-act="save" download="">' + "画像を保存（" + fileNameF(r.theme) + "）</a>";
-  if(!localOnly && r.from == meC){
+  if(r.result){
+    html += '<a class="actBtnD saveC" data-act="save" download="">' + "画像を保存（" + fileNameF(r.theme) + "）</a>";
+  }
+  if(!localOnly && !hideClose && r.from == meC){
     html += '<button type="button" class="actBtnD dangerC" data-act="close">保存して依頼を閉じる（DBから消す）</button>';
   }
   html += "</div>";
@@ -651,10 +660,12 @@ function renderResultF(boxD, id, r, localOnly){
   html += "</div>";
   boxD.innerHTML = html;
   let imgD = boxD.querySelector(".resultImgD");
-  imgD.src = r.result;
+  if(imgD){ imgD.src = r.result; }
   let saveD = boxD.querySelector('[data-act="save"]');
-  saveD.href = r.result;
-  saveD.setAttribute("download", fileNameF(r.theme));
+  if(saveD){
+    saveD.href = r.result;
+    saveD.setAttribute("download", fileNameF(r.theme));
+  }
 
   let likeD = boxD.querySelector('[data-act="like"]');
   likeD.addEventListener("click", function(){
@@ -1344,6 +1355,77 @@ function testDrawF(){
   startTimerF();
 }
 
+/* ================= 全部♡ =================
+   zakugaki/allow か zakugakiChowa/allow が true の間だけ
+   右上に「全部♡」が出て、全お題と画像・評価・コメントが見られる。 */
+function allowOnF(){
+  return allowC.a == true || allowC.b == true;
+}
+function syncAllowF(){
+  $("allBtnD").hidden = !allowOnF();
+  if(!allowOnF()){
+    if(allRefC){ allRefC.off(); allRefC = null; }
+    if(!$("allViewD").hidden){
+      showViewF("homeViewD");
+      renderHistF();
+    }
+  }
+}
+function openAllF(){
+  if(!allowOnF() || !rootC){ return; }
+  showViewF("allViewD");
+  if(allRefC){ return; }
+  allRefC = rootC.child("requests");
+  allRefC.on("value", function(snap){
+    renderAllF(snap.val() || {});
+  }, function(){
+    $("allListD").innerHTML = '<p class="emptyD">読み込めなかった。</p>';
+  });
+}
+function renderAllF(all){
+  let boxD = $("allListD");
+  let drafts = {};
+  let inputs = boxD.querySelectorAll("[data-draft]");
+  for(let i = 0; i < inputs.length; i++){
+    if(inputs[i].value){ drafts[inputs[i].getAttribute("data-draft")] = inputs[i].value; }
+  }
+  let ids = Object.keys(all).sort(function(a, b){
+    return (all[b].createdAt || 0) - (all[a].createdAt || 0);
+  });
+  if(ids.length == 0){
+    boxD.innerHTML = '<p class="emptyD">まだお題がない。</p>';
+    return;
+  }
+  boxD.innerHTML = "";
+  ids.forEach(function(id){
+    let r = all[id];
+    let itemD = document.createElement("div");
+    itemD.className = "allItemD";
+    let headD = document.createElement("h3");
+    headD.textContent = r.theme || "雑ガキ";
+    itemD.appendChild(headD);
+    let metaD = document.createElement("div");
+    metaD.className = "allMetaD";
+    let lab = statusLabelF(r);
+    metaD.textContent = lab[0];
+    if(r.createdAt){ metaD.textContent += "・" + fmtWhenF(r.createdAt); }
+    if(!r.result && r.sketch){ metaD.textContent += "・下の絵はお題の雑ガキ"; }
+    itemD.appendChild(metaD);
+    let bodyD = document.createElement("div");
+    itemD.appendChild(bodyD);
+    boxD.appendChild(itemD);
+    let view = {};
+    Object.keys(r).forEach(function(k){ view[k] = r[k]; });
+    if(!view.result && view.sketch){ view.result = view.sketch; }
+    renderResultF(bodyD, id, view, false, true);
+    let inputD = bodyD.querySelector(".commentFormD input");
+    if(inputD){
+      inputD.setAttribute("data-draft", id);
+      if(drafts[id]){ inputD.value = drafts[id]; }
+    }
+  });
+}
+
 /* ================= 待ち受け ================= */
 function setWaitingF(on){
   waitingC = on;
@@ -1407,6 +1489,7 @@ function initF(){
       renderHistF();
     });
   }
+  $("allBtnD").addEventListener("click", openAllF);
   $("sendReqD").addEventListener("click", sendRequestF);
   $("testReqD").addEventListener("click", testDrawF);
   $("submitDrawD").addEventListener("click", function(){ submitDrawF(false); });
@@ -1471,6 +1554,14 @@ function initF(){
     $("waitCountD").textContent = "待ち受け人数は取得できない";
   });
   rootC.child("inbox/" + meC).on("child_added", onInboxF);
+  dbC.ref("zakugaki/allow").on("value", function(snap){
+    allowC.a = snap.val() == true;
+    syncAllowF();
+  }, function(){});
+  rootC.child("allow").on("value", function(snap){
+    allowC.b = snap.val() == true;
+    syncAllowF();
+  }, function(){});
   pollIntC = setInterval(function(){
     tryClaimPoolF();
     checkInboxF();
