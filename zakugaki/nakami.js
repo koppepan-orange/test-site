@@ -19,6 +19,8 @@ let firebaseConfig = {
 
 let SIZE_C = 1024;
 let LIMIT_C = 5 * 60 * 1000;
+let SENT_LIMIT_C = 3 * 60 * 1000;
+let DRAW_GRACE_C = 60 * 1000;
 let dbC = null;
 let rootC = null;
 let meC = "";
@@ -784,13 +786,13 @@ function renderStatusF(id, r){
   }
   else if(r.status == "sent"){
     msg = "誰かに届いた。";
-    sub = "相手が開いた瞬間から5分が始まる。";
+    sub = "相手が開いた瞬間から5分が始まる。3分開かれなければ、待機列に戻って別の誰かに回る。";
   }
   else if(r.status == "drawing"){
     let left = 0;
     if(r.deadline){ left = r.deadline - nowF(); }
     msg = "今、描いてる。残り " + fmtTimeF(left) + "。";
-    sub = "タイマーが鳴ったら自動で提出される。終わったらここに絵が出る。";
+    sub = "タイマーが鳴ったら自動で提出される。相手が消えたら、待機列に戻って別の誰かに回る。";
     if(left < -30000 && r.from == meC){
       expireF(id);
     }
@@ -855,22 +857,87 @@ function renderStatusF(id, r){
     drawBtnD.addEventListener("click", function(){ startDrawF(id, r); });
   }
 }
-function expireF(id){
+function stuckF(r){
+  if(!r){ return false; }
+  if(r.status == "sent"){
+    let at = r.sentAt || r.createdAt || 0;
+    return at > 0 && nowF() - at > SENT_LIMIT_C;
+  }
+  if(r.status == "drawing" && r.deadline){
+    return nowF() - r.deadline > DRAW_GRACE_C;
+  }
+  return false;
+}
+function returnToPoolF(id){
   rootC.child("requests/" + id).once("value").then(function(snap){
-    let cur = snap.val();
-    if(cur && cur.status == "drawing" && cur.deadline && cur.deadline < nowF() - 30000){
-      rootC.child("requests/" + id + "/status").set("expired");
-    }
+    let before = snap.val();
+    if(!stuckF(before)){ return null; }
+    let oldTo = before.to;
+    return rootC.child("requests/" + id).transaction(function(cur){
+      if(cur == null){
+        return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
+      }
+      if(cur.to != oldTo || !stuckF(cur)){ return; }
+      cur.status = "waiting";
+      cur.to = null;
+      cur.deadline = null;
+      cur.sentAt = null;
+      return cur;
+    }).then(function(res){
+      if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
+        rootC.child("requests/" + id).remove();
+        return;
+      }
+      if(res.committed && oldTo){
+        rootC.child("inbox/" + oldTo + "/" + id).remove();
+      }
+      if(res.committed){ tryClaimPoolF(); }
+    });
+  }).catch(function(){});
+}
+function sweepStuckF(){
+  if(!rootC){ return; }
+  ["sent", "drawing"].forEach(function(st){
+    rootC.child("requests").orderByChild("status").equalTo(st).limitToFirst(20)
+      .once("value").then(function(snap){
+        let all = snap.val() || {};
+        Object.keys(all).forEach(function(id){
+          if(stuckF(all[id])){ returnToPoolF(id); }
+        });
+      }).catch(function(){});
+  });
+}
+function expireF(id){
+  returnToPoolF(id);
+}
+function syncWaitingF(){
+  if(!rootC || !waitingC){ return; }
+  let ref = rootC.child("waiting/" + meC);
+  ref.onDisconnect().remove();
+  ref.set({
+    at: firebase.database.ServerValue.TIMESTAMP,
+    busy: busyC
   }).catch(function(){});
 }
 function pickWaiterF(exclude){
   return rootC.child("waiting").once("value").then(function(snap){
     let w = snap.val() || {};
     let cands = Object.keys(w).filter(function(k){
-      return k != meC && k != exclude;
+      if(k == meC || k == exclude){ return false; }
+      if(w[k] && w[k].busy){ return false; }
+      let at = w[k] && w[k].at;
+      if(at && nowF() - at > 5 * 60 * 1000){ return false; }
+      return true;
     });
     if(cands.length == 0){ return null; }
-    return cands[Math.floor(Math.random() * cands.length)];
+    let lastTo = "";
+    try{ lastTo = localStorage.getItem("zakugakiLastTo") || ""; }catch(e){}
+    if(cands.length > 1 && cands.indexOf(lastTo) >= 0){
+      cands = cands.filter(function(k){ return k != lastTo; });
+    }
+    let picked = cands[Math.floor(Math.random() * cands.length)];
+    try{ localStorage.setItem("zakugakiLastTo", picked); }catch(e){}
+    return picked;
   });
 }
 function requeueF(id, r){
@@ -879,6 +946,8 @@ function requeueF(id, r){
     updates["requests/" + id + "/status"] = "waiting";
     if(to){ updates["requests/" + id + "/status"] = "sent"; }
     updates["requests/" + id + "/to"] = to;
+    updates["requests/" + id + "/sentAt"] = null;
+    if(to){ updates["requests/" + id + "/sentAt"] = nowF(); }
     updates["requests/" + id + "/deadline"] = null;
     updates["requests/" + id + "/result"] = null;
     if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
@@ -921,10 +990,11 @@ function sendRequestF(){
       to: to,
       status: "waiting",
       createdAt: nowF(),
+      sentAt: null,
       deadline: null,
       result: null
     };
-    if(to){ data.status = "sent"; }
+    if(to){ data.status = "sent"; data.sentAt = nowF(); }
     let updates = {};
     updates["requests/" + id] = data;
     if(to){ updates["inbox/" + to + "/" + id] = true; }
@@ -1036,6 +1106,7 @@ function startDrawF(id, r){
   }
   let beginF = function(req){
     busyC = true;
+    syncWaitingF();
     drawC = { id: id, theme: req.theme, sketch: req.sketch, deadline: req.deadline, local: false };
     ansEditorC.resetF();
     $("drawThemeD").textContent = req.theme || "雑ガキ";
@@ -1105,6 +1176,7 @@ function endDrawF(){
   clearInterval(timerIntC);
   busyC = false;
   drawC = null;
+  syncWaitingF();
   if(queueC.length > 0 && waitingC){
     let next = queueC.shift();
     rootC.child("requests/" + next).once("value").then(function(s){
@@ -1196,6 +1268,7 @@ function giveUpF(){
   let updates = {};
   updates["requests/" + cur.id + "/status"] = "waiting";
   updates["requests/" + cur.id + "/to"] = null;
+  updates["requests/" + cur.id + "/sentAt"] = null;
   updates["requests/" + cur.id + "/deadline"] = null;
   updates["inbox/" + meC + "/" + cur.id] = null;
   rootC.update(updates).then(function(){
@@ -1213,6 +1286,7 @@ function testDrawF(){
   let sketch = null;
   if(!reqEditorC.isBlankF()){ sketch = reqEditorC.exportF(512); }
   busyC = true;
+  syncWaitingF();
   drawC = { id: null, theme: theme, sketch: sketch, deadline: nowF() + LIMIT_C, local: true };
   ansEditorC.resetF();
   $("drawThemeD").textContent = theme;
@@ -1241,7 +1315,10 @@ function setWaitingF(on){
   let ref = rootC.child("waiting/" + meC);
   if(on){
     ref.onDisconnect().remove();
-    ref.set({ at: firebase.database.ServerValue.TIMESTAMP }).then(function(){
+    ref.set({
+      at: firebase.database.ServerValue.TIMESTAMP,
+      busy: busyC
+    }).then(function(){
       toastF("受け入れ待ちON。お題が来たら自動で開く");
       if(queueC.length > 0 && !busyC){
         let next = queueC.shift();
@@ -1337,9 +1414,7 @@ function initF(){
       $("connTextD").textContent = "接続中";
     }
     if(on && waitingC){
-      let ref = rootC.child("waiting/" + meC);
-      ref.onDisconnect().remove();
-      ref.set({ at: firebase.database.ServerValue.TIMESTAMP });
+      syncWaitingF();
     }
   });
   dbC.ref(".info/serverTimeOffset").on("value", function(snap){
@@ -1347,7 +1422,9 @@ function initF(){
   });
   rootC.child("waiting").on("value", function(snap){
     let w = snap.val() || {};
-    let n = Object.keys(w).length;
+    let n = Object.keys(w).filter(function(k){
+      return !(w[k] && w[k].busy);
+    }).length;
     let suffix = "";
     if(waitingC){ suffix = "（あなた含む）"; }
     $("waitCountD").textContent = "待ち受け中 " + n + "人" + suffix;
@@ -1358,6 +1435,13 @@ function initF(){
   pollIntC = setInterval(function(){
     tryClaimPoolF();
     checkInboxF();
+    sweepStuckF();
+    if(waitingC){
+      rootC.child("waiting/" + meC).update({
+        at: firebase.database.ServerValue.TIMESTAMP,
+        busy: busyC
+      }).catch(function(){});
+    }
     if(statusIdC && !$("statusViewD").hidden){
       rootC.child("requests/" + statusIdC).once("value").then(function(s){
         if(s.val() && s.val().status == "drawing"){
