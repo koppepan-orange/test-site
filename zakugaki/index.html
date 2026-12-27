@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>雑ガキ調和｜匿名お絵描きお願いサイト</title>
+<meta name="description" content="雑なお題を投げると、待ち受け中の誰かが5分で描いて返してくれる匿名お絵描きお願いサイト。">
+<link rel="stylesheet" href="mitame.css">
+</head>
+<body>
+<header id="headD">
+  <div id="titleD">
+    <h1>雑ガキ調和</h1>
+    <p>匿名お絵描きお願いサイト</p>
+    <span id="stampD">匿名</span>
+  </div>
+  <div id="waitBoxD">
+    <div id="connD"><span id="connDotD"></span><span id="connTextD">接続中…</span></div>
+    <label id="waitLabelD">
+      <span>受け入れ待ち</span>
+      <input type="checkbox" id="waitCheckD">
+      <span id="waitSwitchD"></span>
+    </label>
+    <div id="waitCountD">待ち受け中 …人</div>
+  </div>
+</header>
+
+<main id="mainD">
+
+  <!-- ホーム -->
+  <section id="homeViewD" class="viewD">
+    <div id="howD">
+      <div class="howCardD">
+        <div class="howNumD">1</div>
+        <h2>お題を投げる</h2>
+        <p>文字のお題と、雑ガキ（任意）を描いて送る。待ち受け中の誰かにランダムで届くよ。</p>
+      </div>
+      <div class="howCardD">
+        <div class="howNumD">2</div>
+        <h2>5分で描く</h2>
+        <p>受け取った人は、タイマーが鳴るまでの5分で描き終えて提出する。</p>
+      </div>
+      <div class="howCardD">
+        <div class="howNumD">3</div>
+        <h2>評価して保存</h2>
+        <p>高評価・コメントをして、<b>{お題}.png</b> として保存できる。</p>
+      </div>
+    </div>
+
+    <div id="homeBtnsD">
+      <button id="goRequestD" class="bigBtnD">✎ お題をお願いする</button>
+      <button id="goWaitD" class="bigBtnD subD">受け入れ待ちをONにする</button>
+    </div>
+    <p id="homeNoteD">誰も待ち受けていない時は、お題はそのまま待機列に残る。次に待ち受けをONにした人に届くよ。一人でも「お試し」で流れを試せる。</p>
+
+    <h2 class="secTitleD">あなたの記録</h2>
+    <div id="histD"><p class="emptyD">まだ何もない。まず投げるか、待ち受けてみなさい。</p></div>
+  </section>
+
+  <!-- お願いする -->
+  <section id="requestViewD" class="viewD" hidden>
+    <button class="backBtnD" data-back="1">← 戻る</button>
+    <h2 class="secTitleD">お題をお願いする</h2>
+    <label id="themeLabelD">お題（文字）
+      <input type="text" id="themeInputD" maxlength="40" placeholder="例：傘をさすペンギン">
+    </label>
+    <p class="noteD">下のキャンバスに雑ガキを描いてもいい（任意）。受け取った人の下敷きになる。文字だけでも送れるし、雑ガキだけでも送れる。</p>
+    <div id="reqEditorD"></div>
+    <div id="reqBtnsD">
+      <button id="sendReqD" class="bigBtnD">ランダムな誰かに送る</button>
+      <button id="testReqD" class="bigBtnD subD">送らず自分で描く（お試し）</button>
+    </div>
+    <p id="reqMsgD" class="msgD"></p>
+  </section>
+
+  <!-- 依頼の状態・結果 -->
+  <section id="statusViewD" class="viewD" hidden>
+    <button class="backBtnD" data-back="1">← 戻る</button>
+    <h2 class="secTitleD" id="statusTitleD">依頼の状態</h2>
+    <div id="statusBodyD"></div>
+  </section>
+
+  <!-- 描く -->
+  <section id="drawViewD" class="viewD" hidden>
+    <div id="drawHeadD">
+      <div>
+        <div id="drawThemeLabelD">お題</div>
+        <div id="drawThemeD">—</div>
+      </div>
+      <div id="timerD">5:00</div>
+    </div>
+    <div id="refBoxD" hidden>
+      <img id="refImgD" alt="お題の雑ガキ">
+      <label><input type="checkbox" id="overlayCheckD" checked> 雑ガキを下敷き表示する</label>
+    </div>
+    <div id="ansEditorD"></div>
+    <div id="drawBtnsD">
+      <button id="submitDrawD" class="bigBtnD">提出する</button>
+      <button id="giveUpD" class="bigBtnD subD">諦めて次へ回す</button>
+    </div>
+    <p id="drawMsgD" class="msgD"></p>
+  </section>
+
+</main>
+
+<footer id="footD">
+  <span id="meIdD"></span>
+  <span>名前は出ない。描いたものだけが残る。</span>
+</footer>
+
+<div id="toastD" hidden></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="nakami.js"></script>
+</body>
+</html>
