@@ -32,6 +32,7 @@ let gaveUpC = {};
 let statusIdC = "";
 let statusRefC = null;
 let drawC = null;
+let drawRefC = null;
 let timerIntC = null;
 let pollIntC = null;
 let audioC = null;
@@ -818,6 +819,9 @@ function renderStatusF(id, r){
     }
     html += '<button type="button" class="actBtnD dangerC" data-act="cancel">依頼を取り消す</button>';
   }
+  if(r.from == meC && r.status == "drawing"){
+    html += '<button type="button" class="actBtnD saveC" data-act="addmin">＋1分追加</button>';
+  }
   if(r.to == meC && (r.status == "sent" || r.status == "drawing")){
     html += '<button type="button" class="actBtnD saveC" data-act="draw">描く画面へ</button>';
   }
@@ -849,6 +853,28 @@ function renderStatusF(id, r){
         toastF("取り消した");
         showViewF("homeViewD");
         renderHistF();
+      });
+    });
+  }
+  let addBtnD = bodyD.querySelector('[data-act="addmin"]');
+  if(addBtnD){
+    addBtnD.addEventListener("click", function(){
+      addBtnD.disabled = true;
+      rootC.child("requests/" + id).once("value").then(function(snap){
+        let cur = snap.val();
+        if(!cur || cur.from != meC || cur.status != "drawing" || !cur.deadline){
+          toastF("もう追加できないみたい");
+          return null;
+        }
+        let base = cur.deadline;
+        if(base < nowF()){ base = nowF(); }
+        return rootC.child("requests/" + id + "/deadline").set(base + 60 * 1000);
+      }).then(function(){
+        toastF("1分追加した");
+      }).catch(function(){
+        toastF("追加できなかった");
+      }).then(function(){
+        addBtnD.disabled = false;
       });
     });
   }
@@ -1122,6 +1148,18 @@ function startDrawF(id, r){
       refBoxD.hidden = true;
       ansEditorC.setOverlayF(null, false);
     }
+    if(drawRefC){ drawRefC.off(); }
+    drawRefC = rootC.child("requests/" + id + "/deadline");
+    drawRefC.on("value", function(snap){
+      let dl = snap.val();
+      if(drawC && drawC.id == id && dl && dl != drawC.deadline){
+        if(dl > drawC.deadline){
+          toastF("依頼者が1分追加した");
+          beepF([880, 1174]);
+        }
+        drawC.deadline = dl;
+      }
+    });
     showViewF("drawViewD");
     beepF([659, 880, 1174]);
     if(navigator.vibrate){ navigator.vibrate(120); }
@@ -1174,6 +1212,7 @@ function startTimerF(){
 }
 function endDrawF(){
   clearInterval(timerIntC);
+  if(drawRefC){ drawRefC.off(); drawRefC = null; }
   busyC = false;
   drawC = null;
   syncWaitingF();
