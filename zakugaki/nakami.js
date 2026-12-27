@@ -570,6 +570,7 @@ function histAddF(id, role, theme){
   let h = histLoadF().filter(function(x){ return x.id != id; });
   h.unshift({ id: id, role: role, theme: theme, at: Date.now() });
   localStorage.setItem("zakugakiHist", JSON.stringify(h.slice(0, 30)));
+  if(!$("homeViewD").hidden){ renderHistF(); }
 }
 function statusLabelF(r){
   if(!r){ return ["消えた", "deadC"]; }
@@ -839,13 +840,12 @@ function renderStatusF(id, r){
   }
 }
 function expireF(id){
-  rootC.child("requests/" + id).transaction(function(cur){
+  rootC.child("requests/" + id).once("value").then(function(snap){
+    let cur = snap.val();
     if(cur && cur.status == "drawing" && cur.deadline && cur.deadline < nowF() - 30000){
-      cur.status = "expired";
-      return cur;
+      rootC.child("requests/" + id + "/status").set("expired");
     }
-    return cur;
-  });
+  }).catch(function(){});
 }
 function pickWaiterF(exclude){
   return rootC.child("waiting").once("value").then(function(snap){
@@ -943,7 +943,10 @@ function claimNextF(ids, i){
   if(i >= ids.length || busyC || !waitingC){ return; }
   let id = ids[i];
   rootC.child("requests/" + id).transaction(function(cur){
-    if(cur && cur.status == "waiting" && cur.from != meC){
+    if(cur == null){
+      return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
+    }
+    if(cur.status == "waiting" && cur.from != meC){
       cur.status = "drawing";
       cur.to = meC;
       cur.deadline = nowF() + LIMIT_C;
@@ -951,6 +954,11 @@ function claimNextF(ids, i){
     }
     return;
   }).then(function(res){
+    if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
+      rootC.child("requests/" + id).remove();
+      claimNextF(ids, i + 1);
+      return;
+    }
     if(res.committed){
       let r = res.snapshot.val();
       rootC.child("inbox/" + meC + "/" + id).set(true);
@@ -965,7 +973,18 @@ function claimNextF(ids, i){
   });
 }
 function onInboxF(snap){
-  let id = snap.key;
+  handleInboxF(snap.key);
+}
+function checkInboxF(){
+  if(!rootC || !waitingC || busyC){ return; }
+  rootC.child("inbox/" + meC).once("value").then(function(snap){
+    let box = snap.val() || {};
+    Object.keys(box).forEach(function(id){
+      handleInboxF(id);
+    });
+  }).catch(function(){});
+}
+function handleInboxF(id){
   if(drawC && drawC.id == id){ return; }
   if(queueC.indexOf(id) >= 0){ return; }
   rootC.child("requests/" + id).once("value").then(function(s){
@@ -1025,28 +1044,24 @@ function startDrawF(id, r){
     beginF(r);
     return;
   }
-  rootC.child("requests/" + id).transaction(function(cur){
+  rootC.child("requests/" + id).once("value").then(function(snap){
+    let cur = snap.val();
+    if(cur && cur.to == meC && cur.status == "drawing" && cur.deadline){
+      beginF(cur);
+      return null;
+    }
     if(cur && cur.to == meC && cur.status == "sent"){
       cur.status = "drawing";
       cur.deadline = nowF() + LIMIT_C;
-      return cur;
-    }
-    return;
-  }).then(function(res){
-    if(res.committed){
-      beginF(res.snapshot.val());
-    }
-    else{
-      rootC.child("requests/" + id).once("value").then(function(s){
-        let cur = s.val();
-        if(cur && cur.to == meC && cur.status == "drawing"){
-          beginF(cur);
-        }
-        else{
-          toastF("そのお題はもう開けないみたい");
-        }
+      return rootC.child("requests/" + id).update({
+        status: "drawing",
+        deadline: cur.deadline
+      }).then(function(){
+        beginF(cur);
       });
     }
+    toastF("そのお題はもう開けないみたい");
+    return null;
   }).catch(function(){
     toastF("お題を開けなかった");
   });
@@ -1111,18 +1126,20 @@ function submitDrawF(auto){
   }
   let btnD = $("submitDrawD");
   btnD.disabled = true;
-  rootC.child("requests/" + cur.id).transaction(function(r){
-    if(r && r.to == meC && (r.status == "drawing" || r.status == "sent")){
-      r.status = "done";
-      r.result = result;
-      r.sketch = null;
-      r.doneAt = nowF();
-      return r;
+  rootC.child("requests/" + cur.id).once("value").then(function(snap){
+    let r = snap.val();
+    if(!r || r.to != meC || (r.status != "drawing" && r.status != "sent")){
+      return false;
     }
-    return;
-  }).then(function(res){
+    return rootC.child("requests/" + cur.id).update({
+      status: "done",
+      result: result,
+      sketch: null,
+      doneAt: nowF()
+    }).then(function(){ return true; });
+  }).then(function(ok){
     btnD.disabled = false;
-    if(!res.committed){
+    if(!ok){
       toastF("提出できなかった。もう終わってる依頼かも");
       endDrawF();
       showViewF("homeViewD");
@@ -1313,6 +1330,7 @@ function initF(){
   rootC.child("inbox/" + meC).on("child_added", onInboxF);
   pollIntC = setInterval(function(){
     tryClaimPoolF();
+    checkInboxF();
     if(statusIdC && !$("statusViewD").hidden){
       rootC.child("requests/" + statusIdC).once("value").then(function(s){
         if(s.val() && s.val().status == "drawing"){
