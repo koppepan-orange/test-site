@@ -209,22 +209,50 @@ function makeEditorF(boxD){
     qF('[data-act="undo"]').disabled = edC.undo.length == 0;
     qF('[data-act="redo"]').disabled = edC.redo.length == 0;
   }
+  edC.onChangeC = null;
+  function notifyF(){
+    if(edC.onChangeC){ edC.onChangeC(); }
+  }
+  edC.rawF = function(maxSize){
+    let out = maxSize || SIZE_C;
+    if(out == SIZE_C){ return baseD.toDataURL("image/png"); }
+    let c = document.createElement("canvas");
+    c.width = out;
+    c.height = out;
+    c.getContext("2d").drawImage(baseD, 0, 0, out, out);
+    return c.toDataURL("image/png");
+  };
+  edC.loadF = function(src, doneF){
+    let img = new Image();
+    img.onload = function(){
+      bX.clearRect(0, 0, SIZE_C, SIZE_C);
+      bX.drawImage(img, 0, 0, SIZE_C, SIZE_C);
+      if(doneF){ doneF(true); }
+    };
+    img.onerror = function(){
+      if(doneF){ doneF(false); }
+    };
+    img.src = src;
+  };
   edC.undoF = function(){
     if(edC.undo.length == 0){ return; }
     edC.redo.push(snapshotF());
     restoreF(edC.undo.pop());
     syncBtnsF();
+    notifyF();
   };
   edC.redoF = function(){
     if(edC.redo.length == 0){ return; }
     edC.undo.push(snapshotF());
     restoreF(edC.redo.pop());
     syncBtnsF();
+    notifyF();
   };
   edC.clearF = function(){
     if(edC.isBlankF()){ return; }
     pushUndoF();
     bX.clearRect(0, 0, SIZE_C, SIZE_C);
+    notifyF();
   };
   edC.resetF = function(){
     bX.clearRect(0, 0, SIZE_C, SIZE_C);
@@ -486,6 +514,7 @@ function makeEditorF(boxD){
     if(edC.tool == "fill"){
       pushUndoF();
       fillF(p.x, p.y);
+      notifyF();
       return;
     }
     if(edC.tool == "spoit"){
@@ -554,6 +583,7 @@ function makeEditorF(boxD){
     pX.clearRect(0, 0, SIZE_C, SIZE_C);
     prevD.style.opacity = 1;
     edC.snap = null;
+    notifyF();
   }
   prevD.addEventListener("pointerup", endStrokeF);
   prevD.addEventListener("pointercancel", endStrokeF);
@@ -1038,6 +1068,9 @@ function sendRequestF(){
     return rootC.update(updates).then(function(){
       histAddF(id, "from", theme);
       btnD.disabled = false;
+      clearReqDraftF();
+      $("themeInputD").value = "";
+      reqEditorC.resetF();
       if(to){ toastF("待ち受け中の誰かに届けた"); }
       else{ toastF("待機列に入れた。誰かが待ち受けたら届く"); }
       openStatusF(id);
@@ -1048,9 +1081,52 @@ function sendRequestF(){
   });
 }
 
+/* ================= 下書き（この端末だけ） =================
+   タブが消える・再読み込みされても、絵とお題と待ち受けが戻る。 */
+let draftTimerC = null;
+function draftKeyF(){
+  if(drawC && drawC.id){ return "zakugakiDraft-" + drawC.id; }
+  return "zakugakiDraft-test";
+}
+function saveDraftSoonF(){
+  if(draftTimerC){ clearTimeout(draftTimerC); }
+  draftTimerC = setTimeout(saveDraftF, 250);
+}
+function saveDraftF(){
+  draftTimerC = null;
+  try{
+    let data = ansEditorC.rawF(SIZE_C);
+    if(data.length > 1800000){ data = ansEditorC.rawF(768); }
+    if(data.length > 1800000){ data = ansEditorC.rawF(512); }
+    localStorage.setItem(draftKeyF(), data);
+  }catch(e){}
+}
+function clearDraftF(id){
+  try{
+    if(id){ localStorage.removeItem("zakugakiDraft-" + id); }
+    else{ localStorage.removeItem(draftKeyF()); }
+  }catch(e){}
+}
+function saveReqDraftSoonF(){
+  try{
+    let data = reqEditorC.rawF(512);
+    localStorage.setItem("zakugakiReqDraft", data);
+    localStorage.setItem("zakugakiReqTheme", $("themeInputD").value);
+  }catch(e){}
+}
+function clearReqDraftF(){
+  try{
+    localStorage.removeItem("zakugakiReqDraft");
+    localStorage.removeItem("zakugakiReqTheme");
+  }catch(e){}
+}
+
 /* ================= 受け取る・描く ================= */
 function tryClaimPoolF(){
   if(!rootC || !waitingC || busyC){ return; }
+  try{
+    if(localStorage.getItem("zakugakiDrawId")){ return; }
+  }catch(e){}
   rootC.child("requests").orderByChild("status").equalTo("waiting").limitToFirst(20)
     .once("value").then(function(snap){
       let all = snap.val() || {};
@@ -1109,10 +1185,24 @@ function checkInboxF(){
 }
 function handleInboxF(id){
   if(drawC && drawC.id == id){ return; }
+  let savedId = "";
+  try{ savedId = localStorage.getItem("zakugakiDrawId") || ""; }catch(e){}
+  if(savedId && savedId != id && !busyC){
+    if(queueC.indexOf(id) < 0){ queueC.push(id); }
+    return;
+  }
   if(queueC.indexOf(id) >= 0){ return; }
   rootC.child("requests/" + id).once("value").then(function(s){
     let r = s.val();
-    if(!r || r.to != meC){ return; }
+    if(!r || r.to != meC){
+      try{
+        if(localStorage.getItem("zakugakiDrawId") == id){
+          localStorage.removeItem("zakugakiDrawId");
+          clearDraftF(id);
+        }
+      }catch(e){}
+      return;
+    }
     if(r.status == "done"){
       histAddF(id, "to", r.theme);
       return;
@@ -1144,8 +1234,17 @@ function startDrawF(id, r){
   let beginF = function(req){
     busyC = true;
     syncWaitingF();
+    try{ localStorage.setItem("zakugakiDrawId", id); }catch(e){}
     drawC = { id: id, theme: req.theme, sketch: req.sketch, deadline: req.deadline, local: false };
     ansEditorC.resetF();
+    try{
+      let draft = localStorage.getItem("zakugakiDraft-" + id);
+      if(draft){
+        ansEditorC.loadF(draft, function(ok){
+          if(ok){ toastF("途中までの絵を復元した"); }
+        });
+      }
+    }catch(e){}
     $("drawThemeD").textContent = req.theme || "雑ガキ";
     $("drawMsgD").textContent = "";
     let refBoxD = $("refBoxD");
@@ -1223,6 +1322,7 @@ function startTimerF(){
 }
 function endDrawF(){
   clearInterval(timerIntC);
+  try{ localStorage.removeItem("zakugakiDrawId"); }catch(e){}
   if(drawRefC){ drawRefC.off(); drawRefC = null; }
   busyC = false;
   drawC = null;
@@ -1246,6 +1346,7 @@ function endDrawF(){
 function submitDrawF(auto){
   if(!drawC){ return; }
   let cur = drawC;
+  clearDraftF(cur.id);
   let result = ansEditorC.exportF(SIZE_C);
   if(result.length > 1200000){ result = ansEditorC.exportF(768); }
   if(result.length > 1200000){ result = ansEditorC.exportF(512); }
@@ -1298,6 +1399,7 @@ function giveUpF(){
   if(!drawC){ return; }
   let cur = drawC;
   if(cur.local){
+    clearDraftF(null);
     endDrawF();
     showViewF("homeViewD");
     return;
@@ -1315,6 +1417,7 @@ function giveUpF(){
   giveBtnD.removeAttribute("data-armed");
   giveBtnD.textContent = "諦めて次へ回す";
   gaveUpC[cur.id] = true;
+  clearDraftF(cur.id);
   let updates = {};
   updates["requests/" + cur.id + "/status"] = "waiting";
   updates["requests/" + cur.id + "/to"] = null;
@@ -1339,6 +1442,10 @@ function testDrawF(){
   syncWaitingF();
   drawC = { id: null, theme: theme, sketch: sketch, deadline: nowF() + LIMIT_C, local: true };
   ansEditorC.resetF();
+  try{
+    let draft = localStorage.getItem("zakugakiDraft-test");
+    if(draft){ ansEditorC.loadF(draft, null); }
+  }catch(e){}
   $("drawThemeD").textContent = theme;
   $("drawMsgD").textContent = "お試し中。DBには送られない。";
   if(sketch){
@@ -1429,6 +1536,7 @@ function renderAllF(all){
 /* ================= 待ち受け ================= */
 function setWaitingF(on){
   waitingC = on;
+  try{ localStorage.setItem("zakugakiWaiting", on ? "1" : "0"); }catch(e){}
   $("waitCheckD").checked = on;
   $("goWaitD").textContent = "受け入れ待ちをONにする";
   if(on){ $("goWaitD").textContent = "受け入れ待ちをOFFにする"; }
@@ -1470,6 +1578,21 @@ function initF(){
   $("meIdD").textContent = "あなたの匿名ID: " + meC.slice(0, 10) + "…";
   reqEditorC = makeEditorF($("reqEditorD"));
   ansEditorC = makeEditorF($("ansEditorD"));
+  ansEditorC.onChangeC = saveDraftSoonF;
+  reqEditorC.onChangeC = saveReqDraftSoonF;
+  $("themeInputD").addEventListener("input", saveReqDraftSoonF);
+  document.addEventListener("visibilitychange", function(){
+    if(document.hidden && drawC){ saveDraftF(); }
+  });
+  window.addEventListener("pagehide", function(){
+    if(drawC){ saveDraftF(); }
+  });
+  try{
+    let reqTheme = localStorage.getItem("zakugakiReqTheme");
+    if(reqTheme){ $("themeInputD").value = reqTheme; }
+    let reqDraft = localStorage.getItem("zakugakiReqDraft");
+    if(reqDraft){ reqEditorC.loadF(reqDraft, null); }
+  }catch(e){}
 
   $("goRequestD").addEventListener("click", function(){
     showViewF("requestViewD");
@@ -1554,6 +1677,15 @@ function initF(){
     $("waitCountD").textContent = "待ち受け人数は取得できない";
   });
   rootC.child("inbox/" + meC).on("child_added", onInboxF);
+  try{
+    if(localStorage.getItem("zakugakiWaiting") == "1"){
+      setWaitingF(true);
+    }
+    else{
+      let savedId = localStorage.getItem("zakugakiDrawId");
+      if(savedId){ handleInboxF(savedId); }
+    }
+  }catch(e){}
   dbC.ref("zakugaki/allow").on("value", function(snap){
     allowC.a = snap.val() == true;
     syncAllowF();
