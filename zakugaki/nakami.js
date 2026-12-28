@@ -1286,13 +1286,22 @@ function startDrawF(id, r){
       return null;
     }
     if(cur && cur.to == meC && cur.status == "sent"){
-      cur.status = "drawing";
-      cur.deadline = nowF() + LIMIT_C;
-      return rootC.child("requests/" + id).update({
-        status: "drawing",
-        deadline: cur.deadline
-      }).then(function(){
-        beginF(cur);
+      let deadline = nowF() + LIMIT_C;
+      return rootC.child("requests/" + id).transaction(function(now){
+        if(now == null){
+          return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
+        }
+        if(now.to != meC || now.status != "sent"){ return; }
+        now.status = "drawing";
+        now.deadline = deadline;
+        return now;
+      }).then(function(res){
+        if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
+          rootC.child("requests/" + id).remove();
+          toastF("そのお題はもう開けないみたい");
+        }
+        else if(res.committed){ beginF(res.snapshot.val()); }
+        else{ toastF("そのお題はもう開けないみたい"); }
       });
     }
     toastF("そのお題はもう開けないみたい");
@@ -1346,11 +1355,12 @@ function endDrawF(){
 function submitDrawF(auto){
   if(!drawC){ return; }
   let cur = drawC;
-  clearDraftF(cur.id);
+  saveDraftF();
   let result = ansEditorC.exportF(SIZE_C);
   if(result.length > 1200000){ result = ansEditorC.exportF(768); }
   if(result.length > 1200000){ result = ansEditorC.exportF(512); }
   if(cur.local){
+    clearDraftF(null);
     endDrawF();
     showViewF("statusViewD");
     $("statusTitleD").textContent = "お試し「" + cur.theme + "」";
@@ -1365,17 +1375,23 @@ function submitDrawF(auto){
   }
   let btnD = $("submitDrawD");
   btnD.disabled = true;
-  rootC.child("requests/" + cur.id).once("value").then(function(snap){
-    let r = snap.val();
-    if(!r || r.to != meC || (r.status != "drawing" && r.status != "sent")){
+  rootC.child("requests/" + cur.id).transaction(function(now){
+    if(now == null){
+      return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
+    }
+    if(now.to != meC){ return; }
+    if(now.status != "drawing" && now.status != "sent"){ return; }
+    now.status = "done";
+    now.result = result;
+    now.sketch = null;
+    now.doneAt = nowF();
+    return now;
+  }).then(function(res){
+    if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
+      rootC.child("requests/" + cur.id).remove();
       return false;
     }
-    return rootC.child("requests/" + cur.id).update({
-      status: "done",
-      result: result,
-      sketch: null,
-      doneAt: nowF()
-    }).then(function(){ return true; });
+    return res.committed;
   }).then(function(ok){
     btnD.disabled = false;
     if(!ok){
@@ -1385,6 +1401,7 @@ function submitDrawF(auto){
       renderHistF();
       return;
     }
+    clearDraftF(cur.id);
     rootC.child("inbox/" + meC + "/" + cur.id).remove();
     if(auto){ toastF("時間切れで自動提出した"); }
     else{ toastF("提出した。おつかれさま"); }
@@ -1418,14 +1435,29 @@ function giveUpF(){
   giveBtnD.textContent = "諦めて次へ回す";
   gaveUpC[cur.id] = true;
   clearDraftF(cur.id);
-  let updates = {};
-  updates["requests/" + cur.id + "/status"] = "waiting";
-  updates["requests/" + cur.id + "/to"] = null;
-  updates["requests/" + cur.id + "/sentAt"] = null;
-  updates["requests/" + cur.id + "/deadline"] = null;
-  updates["inbox/" + meC + "/" + cur.id] = null;
-  rootC.update(updates).then(function(){
-    toastF("回した。次を待つ");
+  rootC.child("requests/" + cur.id).transaction(function(now){
+    if(now == null){
+      return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
+    }
+    if(now.to != meC){ return; }
+    if(now.status != "drawing" && now.status != "sent"){ return; }
+    now.status = "waiting";
+    now.to = null;
+    now.sentAt = null;
+    now.deadline = null;
+    return now;
+  }).then(function(res){
+    if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
+      rootC.child("requests/" + cur.id).remove();
+      toastF("もう別の誰かに回ってたみたい");
+    }
+    else if(res.committed){
+      rootC.child("inbox/" + meC + "/" + cur.id).remove();
+      toastF("回した。次を待つ");
+    }
+    else{
+      toastF("もう別の誰かに回ってたみたい");
+    }
     endDrawF();
     showViewF("homeViewD");
     renderHistF();
