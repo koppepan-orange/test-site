@@ -4,7 +4,11 @@
    受け取った人は5分で描いて提出する。依頼者は高評価・コメント・保存ができる。
    データは Firebase Realtime Database の zakugakiChowa/ 以下だけを使う。
    完成後は雑ガキと待ち受け情報を消し、結果PNGと評価だけを残す。
-   「保存して閉じる」で依頼ごと消え、手元には {お題}.png だけが残る。 */
+   「保存して閉じる」で依頼ごと消え、手元には {お題}.png だけが残る。
+   画像は requests/ には入れず images/{id}/ に分ける。requests/ は
+   状態確認・待機列・掃除で何度も読まれるので、ここが重いと
+   転送量で死ぬ（2026-12-28に1日で32.68GB）。旧形式の
+   requests/{id}/sketch・result も読めるようにしてある。 */
 
 let firebaseConfig = {
   apiKey: "AIzaSyBN5V_E6PzwlJn7IwVsluKIWNIyathhxj0",
@@ -37,6 +41,9 @@ let allowC = { a: false, b: false };
 let allRefC = null;
 let timerIntC = null;
 let pollIntC = null;
+let pollTickC = 0;
+let imgCacheC = {};
+let histCacheC = {};
 let audioC = null;
 
 function $(id){
@@ -48,6 +55,16 @@ function nowF(){
 function escF(s){
   if(s == null){ return ""; }
   return String(s);
+}
+function fetchImgF(id, kind, doneF){
+  let key = id + "/" + kind;
+  if(imgCacheC[key]){ doneF(imgCacheC[key]); return; }
+  if(!rootC || !id){ doneF(null); return; }
+  rootC.child("images/" + id + "/" + kind).once("value").then(function(snap){
+    let v = snap.val();
+    if(v){ imgCacheC[key] = v; }
+    doneF(v);
+  }).catch(function(){ doneF(null); });
 }
 function toastF(msg){
   let tD = $("toastD");
@@ -641,19 +658,19 @@ function renderHistF(){
       openStatusF(item.id);
     });
     boxD.appendChild(btnD);
-    if(rootC){
-      rootC.child("requests/" + item.id).once("value").then(function(snap){
-        let r = snap.val();
-        let lab = statusLabelF(r);
+    let cached = histCacheC[item.id];
+    if(cached && Date.now() - cached.at < 60000){
+      let badgeD = btnD.querySelector(".badgeD");
+      badgeD.textContent = cached.lab[0];
+      badgeD.className = "badgeD " + cached.lab[1];
+    }
+    else if(rootC){
+      rootC.child("requests/" + item.id + "/status").once("value").then(function(snap){
+        let lab = statusLabelF(snap.val() ? { status: snap.val() } : null);
+        histCacheC[item.id] = { lab: lab, at: Date.now() };
         let badgeD = btnD.querySelector(".badgeD");
         badgeD.textContent = lab[0];
         badgeD.className = "badgeD " + lab[1];
-        if(r && (r.result || r.sketch)){
-          let imgD = document.createElement("img");
-          imgD.src = r.result || r.sketch;
-          imgD.alt = "";
-          btnD.insertBefore(imgD, btnD.firstChild);
-        }
       }).catch(function(){});
     }
   });
@@ -665,7 +682,7 @@ function renderResultF(boxD, id, r, localOnly, hideClose){
   if(r.likes){ likes = Object.keys(r.likes).length; }
   let liked = r.likes && r.likes[meC];
   let html = "";
-  if(r.result){
+  if(r.result || r.hasResult || r.hasSketch){
     html += '<img class="resultImgD" alt="完成した絵">';
   }
   else{
@@ -675,7 +692,7 @@ function renderResultF(boxD, id, r, localOnly, hideClose){
   let likeText = "♡ 高評価";
   if(liked){ likeText = "♥ 高評価済み"; }
   html += '<button type="button" class="actBtnD likeC" data-act="like">' + likeText + " " + likes + "</button>";
-  if(r.result){
+  if(r.result || r.hasResult || r.hasSketch){
     html += '<a class="actBtnD saveC" data-act="save" download="">' + "画像を保存（" + fileNameF(r.theme) + "）</a>";
   }
   if(!localOnly && !hideClose && r.from == meC){
@@ -690,12 +707,16 @@ function renderResultF(boxD, id, r, localOnly, hideClose){
   html += "</div>";
   boxD.innerHTML = html;
   let imgD = boxD.querySelector(".resultImgD");
-  if(imgD){ imgD.src = r.result; }
   let saveD = boxD.querySelector('[data-act="save"]');
-  if(saveD){
-    saveD.href = r.result;
-    saveD.setAttribute("download", fileNameF(r.theme));
-  }
+  if(saveD){ saveD.setAttribute("download", fileNameF(r.theme)); }
+  let setImgF = function(src){
+    if(!src){ return; }
+    if(imgD){ imgD.src = src; }
+    if(saveD){ saveD.href = src; }
+  };
+  if(r.result){ setImgF(r.result); }
+  else if(id && r.hasResult){ fetchImgF(id, "result", setImgF); }
+  else if(id && r.hasSketch){ fetchImgF(id, "sketch", setImgF); }
 
   let likeD = boxD.querySelector('[data-act="like"]');
   likeD.addEventListener("click", function(){
@@ -724,6 +745,7 @@ function renderResultF(boxD, id, r, localOnly, hideClose){
       }
       let updates = {};
       updates["requests/" + id] = null;
+      updates["images/" + id] = null;
       if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
       rootC.update(updates).then(function(){
         toastF("閉じた。手元に " + fileNameF(r.theme) + " だけが残る");
@@ -813,7 +835,7 @@ function renderStatusF(id, r){
     return;
   }
   $("statusTitleD").textContent = "お題「" + (r.theme || "雑ガキ") + "」";
-  if(r.status == "done" && r.result){
+  if(r.status == "done" && (r.result || r.hasResult)){
     let head = "提出済み。依頼者の反応がここに出る。";
     if(r.from == meC){ head = "届いた。誰かが5分で描いてくれた。"; }
     bodyD.innerHTML = '<p class="statusLineD">' + head + "</p><div data-result='1'></div>";
@@ -850,7 +872,7 @@ function renderStatusF(id, r){
   let html = '<p class="statusLineD">' + msg;
   if(sub){ html += '<span class="statusSubD" style="display:block">' + sub + "</span>"; }
   html += "</p>";
-  if(r.sketch){
+  if(r.sketch || r.hasSketch){
     html += '<img class="resultImgD" alt="お題の雑ガキ" style="max-width:360px">';
   }
   html += '<div class="actRowD">';
@@ -871,6 +893,10 @@ function renderStatusF(id, r){
   if(r.sketch){
     bodyD.querySelector(".resultImgD").src = r.sketch;
   }
+  else if(r.hasSketch){
+    let skD = bodyD.querySelector(".resultImgD");
+    fetchImgF(id, "sketch", function(src){ if(src && skD){ skD.src = src; } });
+  }
   let againD = bodyD.querySelector('[data-act="again"]');
   if(againD){
     againD.addEventListener("click", function(){ requeueF(id, r); });
@@ -889,6 +915,7 @@ function renderStatusF(id, r){
       }
       let updates = {};
       updates["requests/" + id] = null;
+      updates["images/" + id] = null;
       if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
       rootC.update(updates).then(function(){
         toastF("取り消した");
@@ -1017,10 +1044,13 @@ function requeueF(id, r){
     if(to){ updates["requests/" + id + "/sentAt"] = nowF(); }
     updates["requests/" + id + "/deadline"] = null;
     updates["requests/" + id + "/result"] = null;
+    updates["requests/" + id + "/hasResult"] = null;
+    updates["images/" + id + "/result"] = null;
     if(r.to){ updates["inbox/" + r.to + "/" + id] = null; }
     if(to){ updates["inbox/" + to + "/" + id] = true; }
     return rootC.update(updates);
   }).then(function(){
+    delete imgCacheC[id + "/result"];
     toastF("回し直した");
   }).catch(function(){
     toastF("回し直せなかった");
@@ -1046,13 +1076,14 @@ function sendRequestF(){
   btnD.disabled = true;
   $("reqMsgD").textContent = "";
   let sketch = null;
-  if(!blank){ sketch = reqEditorC.exportF(512); }
+  if(!blank){ sketch = reqEditorC.exportF(384); }
   pickWaiterF(null).then(function(to){
     let ref = rootC.child("requests").push();
     let id = ref.key;
     let data = {
       theme: theme,
-      sketch: sketch,
+      sketch: null,
+      hasSketch: sketch ? true : null,
       from: meC,
       to: to,
       status: "waiting",
@@ -1064,6 +1095,7 @@ function sendRequestF(){
     if(to){ data.status = "sent"; data.sentAt = nowF(); }
     let updates = {};
     updates["requests/" + id] = data;
+    if(sketch){ updates["images/" + id + "/sketch"] = sketch; }
     if(to){ updates["inbox/" + to + "/" + id] = true; }
     return rootC.update(updates).then(function(){
       histAddF(id, "from", theme);
@@ -1275,14 +1307,21 @@ function startDrawF(id, r){
     if(navigator.vibrate){ navigator.vibrate(120); }
     startTimerF();
   };
+  let beginWithSketchF = function(req){
+    if(req.sketch || !req.hasSketch){ beginF(req); return; }
+    fetchImgF(id, "sketch", function(src){
+      req.sketch = src;
+      beginF(req);
+    });
+  };
   if(r.status == "drawing" && r.deadline){
-    beginF(r);
+    beginWithSketchF(r);
     return;
   }
   rootC.child("requests/" + id).once("value").then(function(snap){
     let cur = snap.val();
     if(cur && cur.to == meC && cur.status == "drawing" && cur.deadline){
-      beginF(cur);
+      beginWithSketchF(cur);
       return null;
     }
     if(cur && cur.to == meC && cur.status == "sent"){
@@ -1300,7 +1339,7 @@ function startDrawF(id, r){
           rootC.child("requests/" + id).remove();
           toastF("そのお題はもう開けないみたい");
         }
-        else if(res.committed){ beginF(res.snapshot.val()); }
+        else if(res.committed){ beginWithSketchF(res.snapshot.val()); }
         else{ toastF("そのお題はもう開けないみたい"); }
       });
     }
@@ -1356,9 +1395,8 @@ function submitDrawF(auto){
   if(!drawC){ return; }
   let cur = drawC;
   saveDraftF();
-  let result = ansEditorC.exportF(SIZE_C);
-  if(result.length > 1200000){ result = ansEditorC.exportF(768); }
-  if(result.length > 1200000){ result = ansEditorC.exportF(512); }
+  let result = ansEditorC.exportF(768);
+  if(result.length > 600000){ result = ansEditorC.exportF(512); }
   if(cur.local){
     clearDraftF(null);
     endDrawF();
@@ -1375,17 +1413,21 @@ function submitDrawF(auto){
   }
   let btnD = $("submitDrawD");
   btnD.disabled = true;
-  rootC.child("requests/" + cur.id).transaction(function(now){
+  rootC.child("images/" + cur.id + "/result").set(result).then(function(){
+  return rootC.child("requests/" + cur.id).transaction(function(now){
     if(now == null){
       return { status: "waiting", from: "__retry__", theme: "", createdAt: 0 };
     }
     if(now.to != meC){ return; }
     if(now.status != "drawing" && now.status != "sent"){ return; }
     now.status = "done";
-    now.result = result;
+    now.result = null;
+    now.hasResult = true;
     now.sketch = null;
+    now.hasSketch = null;
     now.doneAt = nowF();
     return now;
+  });
   }).then(function(res){
     if(res.committed && res.snapshot.val() && res.snapshot.val().from == "__retry__"){
       rootC.child("requests/" + cur.id).remove();
@@ -1402,6 +1444,8 @@ function submitDrawF(auto){
       return;
     }
     clearDraftF(cur.id);
+    imgCacheC[cur.id + "/result"] = result;
+    rootC.child("images/" + cur.id + "/sketch").remove();
     rootC.child("inbox/" + meC + "/" + cur.id).remove();
     if(auto){ toastF("時間切れで自動提出した"); }
     else{ toastF("提出した。おつかれさま"); }
@@ -1548,14 +1592,14 @@ function renderAllF(all){
     let lab = statusLabelF(r);
     metaD.textContent = lab[0];
     if(r.createdAt){ metaD.textContent += "・" + fmtWhenF(r.createdAt); }
-    if(!r.result && r.sketch){ metaD.textContent += "・下の絵はお題の雑ガキ"; }
+    if(!r.result && !r.hasResult && (r.sketch || r.hasSketch)){ metaD.textContent += "・下の絵はお題の雑ガキ"; }
     itemD.appendChild(metaD);
     let bodyD = document.createElement("div");
     itemD.appendChild(bodyD);
     boxD.appendChild(itemD);
     let view = {};
     Object.keys(r).forEach(function(k){ view[k] = r[k]; });
-    if(!view.result && view.sketch){ view.result = view.sketch; }
+    if(!view.result && view.sketch){ view.result = view.sketch; view.hasSketch = null; }
     renderResultF(bodyD, id, view, false, true);
     let inputD = bodyD.querySelector(".commentFormD input");
     if(inputD){
@@ -1727,20 +1771,14 @@ function initF(){
     syncAllowF();
   }, function(){});
   pollIntC = setInterval(function(){
+    pollTickC++;
     tryClaimPoolF();
     checkInboxF();
-    sweepStuckF();
+    if(pollTickC % 6 == 0){ sweepStuckF(); }
     if(waitingC){
       rootC.child("waiting/" + meC).update({
         at: firebase.database.ServerValue.TIMESTAMP,
         busy: busyC
-      }).catch(function(){});
-    }
-    if(statusIdC && !$("statusViewD").hidden){
-      rootC.child("requests/" + statusIdC).once("value").then(function(s){
-        if(s.val() && s.val().status == "drawing"){
-          renderStatusF(statusIdC, s.val());
-        }
       }).catch(function(){});
     }
   }, 10000);
